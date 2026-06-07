@@ -1,0 +1,101 @@
+import pdfParse from 'pdf-parse';
+import mammoth from 'mammoth';
+import { cleanText } from '@/utils/textCleaner';
+
+export function extractSections(text) {
+  // Simple heuristic based parsing
+  const keywords = [
+    { key: 'skills', regex: /^(?:skills|technical skills|core competencies|technologies)\s*$/im },
+    { key: 'projects', regex: /^(?:projects|personal projects|academic projects)\s*$/im },
+    { key: 'education', regex: /^(?:education|academic background|qualifications)\s*$/im },
+    { key: 'experience', regex: /^(?:experience|work experience|employment history|professional experience)\s*$/im },
+    { key: 'certifications', regex: /^(?:certifications|licenses|courses)\s*$/im }
+  ];
+
+  const lines = text.split('\n');
+  let currentSection = null;
+  const sections = {
+    skills: [],
+    projects: [],
+    education: [],
+    experience: [],
+    certifications: []
+  };
+
+  let sectionContent = [];
+
+  for (const line of lines) {
+    const trimmedLine = line.trim();
+    if (!trimmedLine) continue;
+
+    let matchedKeyword = null;
+    for (const kw of keywords) {
+      if (kw.regex.test(trimmedLine)) {
+        matchedKeyword = kw.key;
+        break;
+      }
+    }
+
+    if (matchedKeyword) {
+      // Save previous section
+      if (currentSection) {
+        sections[currentSection].push(sectionContent.join('\n').trim());
+      }
+      currentSection = matchedKeyword;
+      sectionContent = [];
+    } else if (currentSection) {
+      sectionContent.push(trimmedLine);
+    }
+  }
+
+  // Save the last section
+  if (currentSection && sectionContent.length > 0) {
+    sections[currentSection].push(sectionContent.join('\n').trim());
+  }
+
+  // Post-process sections
+  const extractedSkills = sections.skills.join('\n').split(/[,•\n|]+/).map(s => s.trim()).filter(s => s.length > 1 && s.length < 50);
+  const extractedCertifications = sections.certifications.join('\n').split(/[,•\n]+/).map(s => s.trim()).filter(s => s.length > 2);
+  
+  // Format projects as array of objects
+  const rawProjectsText = sections.projects.join('\n');
+  const projectList = rawProjectsText ? [{ title: "Extracted Projects", description: rawProjectsText }] : [];
+
+  return {
+    skills: extractedSkills,
+    projects: projectList,
+    education: sections.education.join('\n') || "Not explicitly found",
+    experience: sections.experience.join('\n') || "Not explicitly found",
+    certifications: extractedCertifications
+  };
+}
+
+export async function parseResumeFile(buffer, mimetype) {
+  let rawText = "";
+
+  try {
+    if (mimetype === 'application/pdf') {
+      const pdfData = await pdfParse(buffer);
+      rawText = pdfData.text;
+    } else if (
+      mimetype === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || 
+      mimetype === 'application/msword'
+    ) {
+      const result = await mammoth.extractRawText({ buffer });
+      rawText = result.value;
+    } else {
+      throw new Error(`Unsupported file type: ${mimetype}`);
+    }
+
+    const cleanedText = cleanText(rawText);
+    const extractedData = extractSections(cleanedText);
+
+    return {
+      rawText: cleanedText,
+      ...extractedData
+    };
+  } catch (error) {
+    console.error("[ResumeParser] Error:", error);
+    throw new Error("Failed to parse resume file. Ensure the file is not corrupted.");
+  }
+}
